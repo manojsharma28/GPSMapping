@@ -2,6 +2,8 @@
 
 A live GPS tracking web app. The React + Leaflet browser client receives position updates over WebSocket. A Node.js bridge subscribes to ZeroMQ GPS messages and relays validated fixes to the map. This workspace also includes a local ZeroMQ publisher and coordinate sender for testing or feeding coordinates from another application.
 
+See the [technical flow document and diagrams](docs/technical-flow.md) for the architecture, data paths, and ZeroMQ message protocol.
+
 ## Requirements
 
 - Node.js 20.19+ or 22.12+
@@ -132,9 +134,23 @@ $route.positions
 
 Route requests must contain between 2 and 100 valid coordinates, counting the start and end. The included publisher requests driving routes from the OSRM demo service (`ROUTING_API_URL` can point to another OSRM-compatible routing service). The public demo service may be rate-limited or unavailable; use a hosted or self-managed routing service for production. The existing `/coordinates` endpoint remains available for streaming individual GPS fixes.
 
-## Coordinate message format
+## ZeroMQ wire protocol
 
-The publisher emits one JSON message per ZeroMQ frame:
+The map bridge uses a ZeroMQ `SUB` socket. GPS producers must publish with `PUB` or `XPUB`. By default, the included publisher binds to `tcp://0.0.0.0:5556`, and the bridge connects to `tcp://127.0.0.1:5556`. Configure the bridge endpoint with `ZMQ_ENDPOINT`.
+
+Messages are UTF-8 JSON objects. With the default empty `ZMQ_TOPIC`, send one JSON object in a single ZeroMQ frame. If `ZMQ_TOPIC` is set, the bridge subscribes using a topic-prefix filter. Send a multipart message with the topic as the first frame and the JSON object as the final frame:
+
+```text
+[topic, JSON]
+```
+
+The bridge parses the final frame as JSON. The included publisher sends unprefixed JSON, so leave `ZMQ_TOPIC` empty when using it.
+
+Coordinates use WGS 84 decimal degrees: latitude must be between `-90` and `90`, and longitude between `-180` and `180`. Use JSON numbers for coordinate values.
+
+### GPS fix (pin)
+
+Publish one fix per message. Include `id`, `latitude`, and `longitude`; the other fields are optional.
 
 ```json
 {
@@ -142,19 +158,56 @@ The publisher emits one JSON message per ZeroMQ frame:
   "label": "North crew",
   "latitude": 37.7749,
   "longitude": -122.4194,
-  "timestamp": "2026-10-28T15:04:05.000Z",
+  "timestamp": "2026-12-06T12:00:00.000Z",
   "speed": 12.4,
   "heading": 92
 }
 ```
 
-Coordinates are required; latitude must be between -90 and 90 and longitude between -180 and 180. The bridge also accepts `lat`, `lon` or `lng`, and a nested `position` object. Device identity can be `id`, `deviceId`, or `device_id`. Timestamp can be an ISO string or Unix time in seconds/milliseconds. Invalid fixes are rejected by the included publisher and ignored by the bridge.
+Use an ISO 8601 timestamp when provided; Unix time in seconds or milliseconds is also accepted. The bridge supplies the current time if `timestamp` is omitted. For compatibility, it also accepts `lat`, `lon` or `lng`, coordinates nested under `position`, and device identity aliases `deviceId`, `device_id`, or `name`. These messages are relayed to the browser as `{ "type": "fix", "fix": { ... } }`. The HTTP `/coordinates` and `/pins` endpoints publish this same fix format.
+
+### Polyline
+
+Publish a `polyline` message containing 2–100 points. Each point is a two-number array in `[latitude, longitude]` order:
+
+```json
+{
+  "type": "polyline",
+  "id": "planned-track",
+  "label": "Sample path",
+  "positions": [
+    [37.7749, -122.4194],
+    [37.7780, -122.4160],
+    [37.7849, -122.4094]
+  ]
+}
+```
+
+The map draws the points in order. Sending another polyline with the same `id` replaces the displayed line. The ZeroMQ message uses `positions` as coordinate pairs; the HTTP `POST /polylines` endpoint accepts a `coordinates` array of latitude/longitude objects and converts it to this ZeroMQ format.
+
+### Track bounds
+
+The optional `track-start` message provides the start and end coordinates of a track:
+
+```json
+{
+  "type": "track-start",
+  "id": "vehicle-07",
+  "label": "North crew",
+  "start": { "latitude": 37.7749, "longitude": -122.4194 },
+  "end": { "latitude": 37.7849, "longitude": -122.4094 }
+}
+```
+
+The bridge relays this event to the browser, which fits the map to the supplied bounds.
 
 ## Use an existing ZeroMQ publisher
 
-The included bridge uses a ZeroMQ SUB socket. Your existing GPS server should publish JSON messages using PUB or XPUB and be reachable from this machine. Set `ZMQ_ENDPOINT` to the publisher endpoint in `.env`, for example `tcp://192.168.1.40:5556`. Set `ZMQ_TOPIC` if each message starts with a topic prefix. Then run `npm run dev:bridge` alongside `npm run dev:web` (or use the normal `npm run dev`, which also starts the local publisher). If using your own publisher on port 5556, stop the included publisher or configure `PUBLISHER_BIND` to another port.
+Your existing GPS server should publish the messages above using PUB or XPUB and be reachable from this machine. Set `ZMQ_ENDPOINT` in `.env` to the publisher endpoint, for example `tcp://192.168.1.40:5556`. Set `ZMQ_TOPIC` only when the producer sends the matching topic as the first frame and the JSON payload as the final frame.
 
-A PUB/SUB publisher does not retain messages. Start the bridge and allow the ZeroMQ subscription to connect before sending the first fix. The HTTP sender is only an input for the included local publisher; external ZeroMQ publishers can publish the JSON message directly.
+Run `npm run dev:bridge` alongside `npm run dev:web` (or use `npm run dev`, which also starts the included publisher). If using your own publisher on port `5556`, stop the included publisher or configure `PUBLISHER_BIND` to use another port.
+
+ZeroMQ PUB/SUB does not retain messages or acknowledge delivery. Start the bridge and allow its subscription to connect before sending the first message; otherwise, initial messages may be missed. The HTTP sender is only an input for the included local publisher; external ZeroMQ publishers can publish the JSON messages directly.
 
 ## Individual services and checks
 
