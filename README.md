@@ -45,6 +45,47 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:4175/coordinates' -Method Post -Content
 
 The endpoint returns HTTP `202` after publishing. `GET http://127.0.0.1:4175/health` reports whether the publisher's HTTP service is ready. This input endpoint binds to localhost by default; keep it private or add authentication before exposing it beyond a trusted machine.
 
+## Show a pin or polyline on the map
+
+To test these APIs locally:
+
+1. Start the complete stack from the project root with `npm run dev` (install dependencies first with `npm install` if needed).
+2. Open the Vite URL shown in the terminal, normally `http://localhost:5173`.
+3. In a separate PowerShell terminal, send either request below to `http://127.0.0.1:4175`.
+
+The pin request should return HTTP `202` and show a marker on the map:
+
+Use `POST /pins` to publish a single latitude/longitude and show its marker on the live map. It accepts the same payload as `/coordinates`:
+
+```powershell
+$pin = @{
+  id = 'vehicle-07'
+  label = 'North crew'
+  latitude = 37.7749
+  longitude = -122.4194
+} | ConvertTo-Json
+
+Invoke-RestMethod -Uri 'http://127.0.0.1:4175/pins' -Method Post -ContentType 'application/json' -Body $pin
+```
+
+The polyline request should return HTTP `202` and draw the points in order. It does not request road routing. A request must contain 2 to 100 valid coordinates. The optional `id` identifies/replaces the displayed line, and `label` names it:
+
+```powershell
+$polyline = @{
+  id = 'planned-track'
+  label = 'Sample path'
+  coordinates = @(
+    @{ latitude = 37.7749; longitude = -122.4194 }
+    @{ latitude = 37.7780; longitude = -122.4160 }
+    @{ latitude = 37.7849; longitude = -122.4094 }
+  )
+} | ConvertTo-Json -Depth 4
+
+Invoke-RestMethod -Uri 'http://127.0.0.1:4175/polylines' -Method Post -ContentType 'application/json' -Body $polyline
+```
+
+Both endpoints return a JSON response with `status: published` when their message has been published. You can also check publisher readiness with `Invoke-RestMethod -Uri 'http://127.0.0.1:4175/health'`. To test validation, submit a pin with latitude outside `-90..90`, or a polyline with fewer than two coordinates; each should return HTTP `400`. The map client must be connected to the ZeroMQ/WebSocket services started by `npm run dev` to display incoming pins and polylines.
+
 ## Play GPS data from an MDF4 file
 
 1. Start the app with `npm run dev` and open its Vite URL.
