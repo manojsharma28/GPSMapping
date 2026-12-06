@@ -150,6 +150,37 @@ function validatePath(value: unknown): { id: string; label?: string; coordinates
   return { id, ...(label ? { label } : {}), coordinates }
 }
 
+function validatePolyline(value: unknown): {
+  type: 'polyline'
+  id: string
+  label?: string
+  positions: [number, number][]
+} | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const input = value as Record<string, unknown>
+  if (!Array.isArray(input.coordinates) || input.coordinates.length < 2 || input.coordinates.length > maxRouteLocations) {
+    return undefined
+  }
+
+  const id = String(input.id ?? input.deviceId ?? input.device_id ?? input.name ?? 'gps-polyline').trim()
+  if (!id || id.length > 128) return undefined
+  const label = input.label ? String(input.label).trim() : undefined
+  if (label && label.length > 128) return undefined
+
+  const positions: [number, number][] = []
+  for (const coordinate of input.coordinates) {
+    if (!coordinate || typeof coordinate !== 'object' || Array.isArray(coordinate)) return undefined
+    const point = coordinate as Record<string, unknown>
+    const latitude = Number(point.latitude ?? point.lat)
+    const longitude = Number(point.longitude ?? point.lon ?? point.lng)
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) return undefined
+    if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) return undefined
+    positions.push([latitude, longitude])
+  }
+
+  return { type: 'polyline', id, ...(label ? { label } : {}), positions }
+}
+
 async function saveMdfUpload(request: import('node:http').IncomingMessage, destination: string): Promise<number> {
   let size = 0
   const sizeLimit = new Transform({
@@ -352,8 +383,8 @@ const server = createServer(async (request, response) => {
     await handleMdfUpload(request, response, requestUrl)
     return
   }
-  if (request.method !== 'POST' || !['/coordinates', '/paths', '/track-start'].includes(requestUrl.pathname)) {
-    sendJson(request, response, 404, { error: 'Use POST /coordinates, POST /paths, POST /track-start, POST /mdf4, or GET /health' })
+  if (request.method !== 'POST' || !['/coordinates', '/pins', '/paths', '/polylines', '/track-start'].includes(requestUrl.pathname)) {
+    sendJson(request, response, 404, { error: 'Use POST /coordinates, POST /pins, POST /paths, POST /polylines, POST /track-start, POST /mdf4, or GET /health' })
     return
   }
 
@@ -432,6 +463,18 @@ const server = createServer(async (request, response) => {
       return
     }
 
+    if (requestUrl.pathname === '/polylines') {
+      const polyline = validatePolyline(body)
+      if (!polyline) {
+        sendJson(request, response, 400, { error: `Expected 2 to ${maxRouteLocations} valid coordinates and an optional ID and label` })
+        return
+      }
+      await publisher.send(JSON.stringify(polyline))
+      console.info(`Published polyline ${polyline.id}: ${polyline.positions.length} points`)
+      sendJson(request, response, 202, { status: 'published', id: polyline.id, points: polyline.positions.length })
+      return
+    }
+
     const fix = validateCoordinate(body)
     if (!fix) {
       sendJson(request, response, 400, { error: 'Expected valid latitude (-90..90) and longitude (-180..180)' })
@@ -451,6 +494,8 @@ async function start() {
   server.listen(httpPort, httpHost, () => {
     console.info(`ZeroMQ GPS publisher bound to ${zmqBind}`)
     console.info(`Coordinate input ready at http://${httpHost}:${httpPort}/coordinates`)
+    console.info(`Map pin input ready at http://${httpHost}:${httpPort}/pins`)
+    console.info(`Map polyline input ready at http://${httpHost}:${httpPort}/polylines`)
     console.info(`MDF4 reader: ${mdf4PlayerProject}`)
   })
 }

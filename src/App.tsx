@@ -27,9 +27,12 @@ type TrackBounds = {
   end: { latitude: number; longitude: number }
 }
 
+type PolylineMessage = PlannedRoute & { type: 'polyline' }
+
 type FeedMessage =
   | { type: 'fix'; fix: GpsFix }
   | TrackBounds & { type: 'track-start' }
+  | PolylineMessage
   | { type: 'status'; upstream: 'connecting' | 'connected' | 'error'; message?: string }
 
 const socketUrl = import.meta.env.VITE_GPS_SOCKET_URL || 'ws://localhost:4174'
@@ -93,6 +96,7 @@ function parsePathCoordinates(value: string): Array<{ latitude: number; longitud
 function App() {
   const [fixes, setFixes] = useState<GpsFix[]>([])
   const [plannedRoutes, setPlannedRoutes] = useState<PlannedRoute[]>([])
+  const [polylines, setPolylines] = useState<PlannedRoute[]>([])
   const [trackBounds, setTrackBounds] = useState<TrackBounds | null>(null)
   const [socketStatus, setSocketStatus] = useState<'connecting' | 'connected' | 'offline'>('connecting')
   const [sourceStatus, setSourceStatus] = useState<'connecting' | 'connected' | 'error'>('connecting')
@@ -135,6 +139,7 @@ function App() {
     setSelectedId(id)
     setTrackBounds(null)
     setPlannedRoutes((current) => current.filter((route) => route.id !== id))
+    setPolylines((current) => current.filter((polyline) => polyline.id !== id))
     try {
       const response = await fetch(`${mdfPlaybackApiUrl}?${query.toString()}`, {
         method: 'POST',
@@ -227,11 +232,21 @@ function App() {
             setTrackBounds(message)
             setFixes((current) => current.filter((fix) => fix.id !== message.id))
             setPlannedRoutes((current) => current.filter((route) => route.id !== message.id))
+            setPolylines((current) => current.filter((polyline) => polyline.id !== message.id))
             setSelectedId(message.id)
             if (message.id === mdfPlaybackId.current) {
               setMdfPlaybackFixes([])
               setMdfPlaybackFixCount(0)
             }
+          }
+          if (message.type === 'polyline') {
+            setTrackBounds(null)
+            setPolylines((current) => [...current.filter((polyline) => polyline.id !== message.id), {
+              id: message.id,
+              ...(message.label ? { label: message.label } : {}),
+              positions: message.positions,
+            }])
+            setSelectedId(message.id)
           }
           if (message.type === 'fix') {
             setFixes((current) => {
@@ -275,6 +290,7 @@ function App() {
   const selectedDevice = devices.find((device) => device.id === selectedId) ?? devices[0]
   const selectedFix = selectedDevice?.latest
   const selectedRoute = plannedRoutes.find((route) => route.id === selectedId)
+    ?? polylines.find((polyline) => polyline.id === selectedId)
   const selectedTrackBounds = trackBounds?.id === selectedId ? trackBounds : undefined
   const sourceIsLive = socketStatus === 'connected' && sourceStatus === 'connected'
 

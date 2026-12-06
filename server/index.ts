@@ -4,6 +4,7 @@ import { Subscriber } from 'zeromq'
 const socketPort = Number(process.env.WS_PORT || 4174)
 const zmqEndpoint = process.env.ZMQ_ENDPOINT || 'tcp://127.0.0.1:5556'
 const topic = process.env.ZMQ_TOPIC || ''
+const maxPolylineCoordinates = 100
 const wss = new WebSocketServer({ port: socketPort })
 const clients = new Set<WebSocket>()
 
@@ -13,6 +14,13 @@ type TrackStart = {
   label?: string
   start: { latitude: number; longitude: number }
   end: { latitude: number; longitude: number }
+}
+
+type PolylineMessage = {
+  type: 'polyline'
+  id: string
+  label?: string
+  positions: [number, number][]
 }
 
 function broadcast(message: object) {
@@ -92,6 +100,27 @@ function toTrackStart(payload: Record<string, unknown>): TrackStart | undefined 
   return { type: 'track-start', id, ...(label ? { label } : {}), start, end }
 }
 
+function toPolyline(payload: Record<string, unknown>): PolylineMessage | undefined {
+  if (payload.type !== 'polyline' || !Array.isArray(payload.positions)
+    || payload.positions.length < 2 || payload.positions.length > maxPolylineCoordinates) return undefined
+
+  const id = String(payload.id ?? '').trim()
+  if (!id || id.length > 128) return undefined
+  const label = payload.label ? String(payload.label).trim() : undefined
+  if (label && label.length > 128) return undefined
+
+  const positions: [number, number][] = []
+  for (const value of payload.positions) {
+    if (!Array.isArray(value) || value.length !== 2) return undefined
+    const [latitude, longitude] = value
+    if (typeof latitude !== 'number' || !Number.isFinite(latitude) || latitude < -90 || latitude > 90) return undefined
+    if (typeof longitude !== 'number' || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) return undefined
+    positions.push([latitude, longitude])
+  }
+
+  return { type: 'polyline', id, ...(label ? { label } : {}), positions }
+}
+
 async function runSubscriber() {
   const subscriber = new Subscriber()
   subscriber.receiveTimeout = 1000
@@ -115,6 +144,15 @@ async function runSubscriber() {
           broadcast(trackStart)
         } else {
           console.warn('Ignored ZeroMQ track start without valid ID and start/end coordinates')
+        }
+        continue
+      }
+      if (payload?.type === 'polyline') {
+        const polyline = toPolyline(payload)
+        if (polyline) {
+          broadcast(polyline)
+        } else {
+          console.warn('Ignored ZeroMQ polyline without valid ID and coordinates')
         }
         continue
       }
